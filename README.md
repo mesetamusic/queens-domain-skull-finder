@@ -81,6 +81,3 @@ The exe ends up in `src/dist/`. To publish a release, push a tag such as `v1.0`.
 
 [MIT](LICENSE). Fan-made; not affiliated with the developers of Queen's Domain.
 
-## Donations Appreciated
-
-https://www.paypal.com/ncp/payment/HHSQWA3336CQW
