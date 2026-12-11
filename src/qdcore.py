@@ -2,9 +2,10 @@
 Core logic for Queen's Domain Skull Finder.
 
  - finds the game install (Steam libraries) and the player's save
- - reads skull pickups and landmarks out of the game's .pak (UE4.27, v11, unencrypted)
- - checks which skulls the save has recorded as picked up
- - writes a plain-English "where is it" description for every skull
+ - reads collectible pickups (Silver Skulls, Orbewa Eggs) and landmarks out of the game's .pak
+   (UE4.27, v11, unencrypted)
+ - checks which of them the save has recorded as picked up
+ - writes a plain-English "where is it" description for every one
 
 Read-only: nothing here writes to the game or the save.
 """
@@ -17,8 +18,19 @@ SAVE_ROOT = os.path.join(os.environ.get("LOCALAPPDATA", ""), "QueensDomain", "Sa
 PAK_REL = os.path.join("steamapps", "common", "QueensDomain", "QueensDomain", "Content", "Paks",
                        "QueensDomain-WindowsNoEditor.pak")
 MAP_DIR = "RuinsLevel/Maps/"
-DATA_VERSION = 4
+DATA_VERSION = 5
 TOTAL_SKULLS = 69
+TOTAL_EGGS = 50
+
+# Collectibles the app tracks, keyed by kind. marker = bytes that must appear in a level for it to hold one;
+# ignore = landmark names not worth mentioning when they are right next to the item (it sits on them).
+COLLECTIBLES = {
+    "skull": dict(cls="SkullKeyRelic_BP_C", marker=b"SkullKeyRelic", name="Silver Skull", plural="Silver Skulls",
+                  noun="skull", ignore=frozenset()),
+    "egg": dict(cls="FishWife_Egg_Item_Bp_C", marker=b"FishWife_Egg_Item", name="Orbewa Egg", plural="Orbewa Eggs",
+                noun="egg", ignore=frozenset({"egg pedestal"})),
+}
+MIN_FOUND = 10  # fewer than this of a kind means the game version isn't supported
 
 
 class QDError(Exception):
@@ -292,11 +304,12 @@ def scan_game(pak_path, progress=None):
                     pass
 
         levels = sorted(k for k in pak.files if MAP_DIR in k and k.endswith(".umap"))
-        skulls, monuments, per_map = [], [], {}
+        by_class = {c["cls"]: kind for kind, c in COLLECTIBLES.items()}
+        items, monuments, per_map = {kind: [] for kind in COLLECTIBLES}, [], {}
         for n, path in enumerate(levels, 1):
             ua = pak.read(path)
-            has_skull = b"SkullKeyRelic" in ua
-            if not has_skull and b"Checkpoint_C" not in ua and b"Teleporter_C" not in ua: continue
+            has_item = any(c["marker"] in ua for c in COLLECTIBLES.values())
+            if not has_item and b"Checkpoint_C" not in ua and b"Teleporter_C" not in ua: continue
             mapname = path.rsplit("/", 1)[1][:-5]
             if progress: progress(n, len(levels), mapname)
             p = Pkg(ua, pak.read(path[:-5] + ".uexp"))
@@ -304,14 +317,16 @@ def scan_game(pak_path, progress=None):
             for i, (ci, oi, on, _, _) in enumerate(p.exports):
                 cls = p.objname(ci)
                 if oi == 0 or not cls.endswith("_C"): continue
-                if not has_skull and cls not in ("Checkpoint_C", "Teleporter_C"): continue
+                if not has_item and cls not in ("Checkpoint_C", "Teleporter_C"): continue
                 try:
                     pr = p.props(i); loc = p.location(pr)
                 except Exception:
                     continue
                 if loc is None: continue
-                if cls == "SkullKeyRelic_BP_C" and "GUIDs" in pr:
-                    skulls.append(dict(map=mapname, actor=on, guid=pr["GUIDs"][-16:].hex(), loc=loc))
+                if cls in by_class:
+                    if "GUIDs" in pr:
+                        items[by_class[cls]].append(dict(kind=by_class[cls], map=mapname, actor=on,
+                                                         guid=pr["GUIDs"][-16:].hex(), loc=loc))
                 elif cls == "Checkpoint_C":
                     ld = struct.unpack("<i", pr["LocationData"])[0] if "LocationData" in pr else 0
                     raw = p.objname(ld)
@@ -321,13 +336,25 @@ def scan_game(pak_path, progress=None):
                     name, kind = classify(cls)
                     if kind: things.append((name, kind, loc))
             per_map[mapname] = things
-        for sk in skulls:
-            sk.update(describe(sk, monuments, per_map.get(sk["map"], [])))
-        if len(skulls) < 10:
-            raise QDError(f"Only found {len(skulls)} skulls in the game files - this game version may not be supported.")
-        return skulls
+        for kind, lst in items.items():
+            for it in lst:
+                it.update(describe(it, monuments, per_map.get(it["map"], []), COLLECTIBLES[kind]))
+        # A kind that came up short is reported in its own view (see validate); fail outright only if all did.
+        errors = [e for e in (validate(kind, lst) for kind, lst in items.items()) if e]
+        if len(errors) == len(items): raise errors[0]
+        return items
     finally:
         pak.close()
+
+
+def validate(kind, items, raise_error=False):
+    """QDError if too few of this kind were found (game version not supported), else None."""
+    err = None
+    if len(items) < MIN_FOUND:
+        err = QDError(f"Only found {len(items)} {COLLECTIBLES[kind]['plural']} in the game files - "
+                      f"this game version may not be supported.")
+    if err and raise_error: raise err
+    return err
 
 
 def _m(units): return max(1, round(units / 100))
@@ -343,7 +370,9 @@ def _height(dz):
     return "about the same height"
 
 
-def describe(sk, monuments, things):
+def describe(sk, monuments, things, spec=None):
+    spec = spec or COLLECTIBLES["skull"]
+    noun, ignore = spec["noun"], spec["ignore"]
     loc = sk["loc"]
     region = sk["map"][0]
     # nearest monument: prefer same level, else same region (sub-levels share coordinates)
@@ -356,21 +385,22 @@ def describe(sk, monuments, things):
 
     if mon:
         d = math.dist(mon["loc"], loc)
-        lines.append(f"Nearest Crystal Monument: {mon['name']} - {_m(d)} m away, skull is {_height(loc[2] - mon['loc'][2])}.")
+        lines.append(f"Nearest Crystal Monument: {mon['name']} - {_m(d)} m away, {noun} is {_height(loc[2] - mon['loc'][2])}.")
 
     # anchors (named landmarks) within 60 m, closest of each kind
     anchors, seen = [], set()
     for name, kind, l in sorted(things, key=lambda t: math.dist(t[2], loc)):
         d = math.dist(l, loc)
         if d > 6000: break
+        if name in ignore and d < 300: continue  # what the item rests on (its own egg pedestal)
         if kind == "anchor" and name not in seen:
             seen.add(name); anchors.append((name, d, loc[2] - l[2]))
     for name, d, dz in anchors[:3]:
         if name == "secret wall" and d < 800:
-            lines.append(f"There's a secret wall {_m(d)} m away - the skull may be in the room behind it.")
+            lines.append(f"There's a secret wall {_m(d)} m away - the {noun} may be in the room behind it.")
             tags.append("secret wall")
         else:
-            lines.append(f"Close to {_a(name)}: {_m(d)} m away, skull is {_height(dz)}.")
+            lines.append(f"Close to {_a(name)}: {_m(d)} m away, {noun} is {_height(dz)}.")
         if name == "Wind Gem": tags.append("near Wind Gem")
 
     # props right next to it
@@ -415,19 +445,20 @@ FALLBACK_AREAS = {
 }
 
 
-def load_skulls(pak_path, progress=None):
+def load_collectibles(pak_path, progress=None):
+    """{kind: [item, ...]} for every kind in COLLECTIBLES, from the cache or a fresh scan."""
     st = os.stat(pak_path); key = f"{DATA_VERSION}:{st.st_size}:{int(st.st_mtime)}"
     try:
         with open(CACHE_FILE, encoding="utf-8") as fh:
             c = json.load(fh)
-        if c.get("key") == key: return c["skulls"]
+        if c.get("key") == key: return c["items"]
     except (OSError, ValueError):
         pass
-    skulls = scan_game(pak_path, progress)
+    items = scan_game(pak_path, progress)
     os.makedirs(APP_DIR, exist_ok=True)
     with open(CACHE_FILE, "w", encoding="utf-8") as fh:
-        json.dump({"key": key, "skulls": skulls}, fh)
-    return skulls
+        json.dump({"key": key, "items": items}, fh)
+    return items
 
 
 # ------------------------------------------------------------------ save file
@@ -446,11 +477,15 @@ def read_save(path):
         k = name.encode() + b"\0"; i = sv.find(struct.pack("<i", len(k)) + k)
         return struct.unpack_from("<i", sv, i + 4 + len(k))[0] if i >= 0 else None
 
-    k = b"SkullKeyRelic_Data.SkullKeyRelic_Data\0"; i = sv.find(k)
-    held = struct.unpack_from("<i", sv, i + len(k))[0] if i >= 0 else 0
-    return dict(picked=picked, turned_in=named_int("SkullsTurnedIn"), held=held)
+    def held(marker):  # count being carried: an int right after the inventory item's name
+        k = marker + b"\0"; i = sv.find(k)
+        return struct.unpack_from("<i", sv, i + len(k))[0] if i >= 0 else 0
+
+    return dict(picked=picked,
+                turned_in=named_int("SkullsTurnedIn"), held=held(b"SkullKeyRelic_Data.SkullKeyRelic_Data"),
+                eggs_given=named_int("FishWifeTotalEggs"), eggs_held=held(b"FishWifeEgg.FishWifeEgg"))
 
 
-def check(skulls, save):
-    for s in skulls: s["have"] = s["guid"] in save["picked"]
-    return [s for s in skulls if not s["have"]]
+def check(items, save):
+    for s in items: s["have"] = s["guid"] in save["picked"]
+    return [s for s in items if not s["have"]]

@@ -3,7 +3,8 @@
 # Queen's Domain Skull Finder
 
 A small Windows app that reads your **Queen's Domain** save and shows which of the
-**69 Silver Skulls** you still need, and where to find each one.
+**69 Silver Skulls** and **50 Orbewa Eggs** you still need, and where to find each one.
+A switch at the top of the window chooses which collectible to show.
 
 ![Skull Finder showing 4 missing skulls grouped by area, with details for the selected one](docs/screenshot.png)
 
@@ -19,21 +20,27 @@ No install and no Python needed.
 ## Features
 
 - **Finds everything automatically.** It locates the game in any Steam library and picks your newest save.
-- **Counts what's left.** For example "4 Silver Skulls remaining (65/69 found)", plus how many you've turned in at the skull door.
-- **Tells you where to look.** Missing skulls are grouped by area. Each one lists the nearest Crystal Monument, nearby landmarks
-  (Wind Gems, Wing Altars, statues, seals, secret walls, chests…), and whether the skull is higher or lower than them.
+- **Silver Skulls and Orbewa Eggs.** Use the **Silver Skulls / Orbewa Eggs** switch to pick which one to track.
+  The app remembers your choice.
+- **Counts what's left.** For example "4 Silver Skulls remaining (65/69 found)", plus how many you've turned in at the
+  skull door. For eggs: "1 Orbewa Egg remaining (49/50 found)", plus how many you've given to Erma, Matron of the Deep,
+  and how many you're carrying.
+- **Tells you where to look.** Missing skulls or eggs are grouped by area. Each one lists the nearest Crystal Monument,
+  nearby landmarks (Wind Gems, Wing Altars, statues, seals, secret walls, chests…), and whether the skull or egg is higher
+  or lower than them.
   Place names come straight from the game, so they match what you see on screen.
 - **Updates live.** Keep it open while you play and it refreshes every time the game saves.
 - **Read-only.** It never modifies your save or the game.
 
 ## How it works
 
-Every Silver Skull in the game's levels has a unique ID. When you pick one up, the game writes that ID into
+Every Silver Skull and Orbewa Egg in the game's levels has a unique ID. When you pick one up, the game writes that ID into
 your save (`SavableActorStates`). Skull Finder:
 
-1. reads the skull pickups and nearby landmarks from the game's own `.pak` file (Unreal Engine 4.27),
+1. reads the skull and egg pickups and nearby landmarks from the game's own `.pak` file (Unreal Engine 4.27),
 2. reads the place names from the game's string table,
-3. lists every skull whose ID your save doesn't contain yet.
+3. lists every skull or egg whose ID your save doesn't contain yet,
+4. reads the hand-in counters from the save: skulls turned in at the skull door, and eggs given to Erma.
 
 It ships **no game data**. Everything is read from your own install at runtime and cached in
 `%LOCALAPPDATA%\QDSkullFinder` (safe to delete). Saves are read from
